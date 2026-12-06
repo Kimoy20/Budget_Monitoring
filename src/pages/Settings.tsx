@@ -15,7 +15,7 @@ const NOTIF_ITEMS = [
 ] as const
 
 export default function Settings() {
-  const { data, updateSettings, exportData, resetDemoData } = useApp()
+  const { data, updateSettings, exportData, resetDemoData, authEnabled, session, signOut, syncing } = useApp()
   const s = data.settings
   const [showInstall, setShowInstall] = useState(false)
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null)
@@ -45,6 +45,25 @@ export default function Settings() {
         <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         <p className="text-sm text-charcoal/50 dark:text-cream-100/50">Profile, preferences & data</p>
       </div>
+
+      {/* Account */}
+      {authEnabled && (
+        <Card>
+          <SectionTitle>Account</SectionTitle>
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm font-semibold">{session?.user?.email}</p>
+              <p className="text-[11px] text-charcoal/45 dark:text-cream-100/45 flex items-center gap-1.5 mt-0.5">
+                <span className={cn('w-1.5 h-1.5 rounded-full', syncing ? 'bg-[#D99A5B] animate-pulse' : 'bg-sage-500')} />
+                {syncing ? 'Syncing…' : 'Cloud sync active'}
+              </p>
+            </div>
+            <button onClick={() => signOut()} className="px-4 py-2 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] text-sm font-semibold text-[#E08E79] hover:bg-[#E08E79]/10 transition-colors">
+              Sign Out
+            </button>
+          </div>
+        </Card>
+      )}
 
       {/* Profile */}
       <Card>

@@ -1,7 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { Session } from '@supabase/supabase-js'
 import type { AppData, Category, Recurring, SavingsGoal, Settings, Transaction } from '../types'
 import { loadData, downloadCSV } from '../lib/store'
 import { currentMonthKey, uid } from '../lib/utils'
+import { supabase, authEnabled } from '../lib/supabase'
+import { pullState, pushState } from '../lib/remote'
 
 interface AppCtx {
   data: AppData
@@ -29,6 +32,14 @@ interface AppCtx {
   closeTxModal: () => void
   month: string
   setMonth: (m: string) => void
+  // auth & sync
+  authEnabled: boolean
+  authLoading: boolean
+  session: Session | null
+  signIn: (email: string, password: string) => Promise<{ error?: string }>
+  signUp: (email: string, password: string) => Promise<{ error?: string; notice?: string }>
+  signOut: () => Promise<void>
+  syncing: boolean
 }
 
 const Ctx = createContext<AppCtx | null>(null)
@@ -48,6 +59,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(() => loadData())
   const [txModal, setTxModal] = useState<AppCtx['txModal']>({ open: false })
   const [month, setMonth] = useState(currentMonthKey())
+  const [session, setSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(authEnabled)
+  const [syncing, setSyncing] = useState(false)
+  const lastSync = useRef('')
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const dataRef = useRef(data)
+  dataRef.current = data
+
+  const schedulePush = useCallback(() => {
+    if (!session || !supabase) return
+    if (pushTimer.current) clearTimeout(pushTimer.current)
+    pushTimer.current = setTimeout(async () => {
+      setSyncing(true)
+      const ts = await pushState(dataRef.current)
+      if (ts) lastSync.current = ts
+      setSyncing(false)
+    }, 800)
+  }, [session])
+
+  const pull = useCallback(async () => {
+    if (!session) return
+    setSyncing(true)
+    const remote = await pullState()
+    if (remote && remote.updatedAt !== lastSync.current) {
+      lastSync.current = remote.updatedAt
+      setData(remote.data)
+      persist(remote.data)
+    } else if (!remote) {
+      // first sync: upload local state
+      const ts = await pushState(dataRef.current)
+      if (ts) lastSync.current = ts
+    }
+    setSyncing(false)
+  }, [session])
+
+  // auth session lifecycle
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session)
+      setAuthLoading(false)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  // pull remote state on sign-in / session restore
+  useEffect(() => { if (session) pull() }, [session?.user?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // refresh remote on window focus (multi-device)
+  useEffect(() => {
+    const onFocus = () => { if (session) pull() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [session, pull])
 
   const update = useCallback((fn: (d: AppData) => AppData) => {
     setData(prev => {
@@ -55,7 +121,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       persist(next)
       return next
     })
-  }, [])
+    schedulePush()
+  }, [schedulePush])
 
   // theme
   useEffect(() => {
@@ -137,11 +204,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     exportData: () => downloadCSV(data),
     resetDemoData: () => {
       localStorage.removeItem('finora-data-v1')
-      setData(loadData())
+      const fresh = loadData()
+      setData(fresh)
+      persist(fresh)
+      schedulePush()
     },
     txModal, openTxModal: (tx, preset) => setTxModal({ open: true, tx: tx ?? null, presetDate: preset?.date, presetType: preset?.type }),
     closeTxModal: () => setTxModal({ open: false }),
-  }), [data, month, txModal, update])
+    authEnabled, authLoading, session, syncing,
+    signIn: async (email, password) => {
+      if (!supabase) return {}
+      const { error } = await supabase.auth.signInWithPassword({ email, password })
+      return error ? { error: error.message } : {}
+    },
+    signUp: async (email, password) => {
+      if (!supabase) return {}
+      const { data, error } = await supabase.auth.signUp({ email, password })
+      if (error) return { error: error.message }
+      if (!data.session) return { notice: 'Check your email to confirm your account, then sign in.' }
+      return {}
+    },
+    signOut: async () => { if (supabase) await supabase.auth.signOut() },
+  }), [data, month, txModal, update, authLoading, session, syncing])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
